@@ -18,7 +18,7 @@ if database_url.startswith("sqlite"):
         database_url = prefix + absolute_path.as_posix()
     engine = create_async_engine(database_url, connect_args={"check_same_thread": False})
 else:
-    engine = create_async_engine(database_url, pool_pre_ping=True)
+    engine = create_async_engine(database_url, pool_pre_ping=True, pool_recycle=1800)
 
 SessionFactory = async_sessionmaker(engine, expire_on_commit=False)
 
@@ -28,16 +28,30 @@ async def init_database() -> None:
         await connection.run_sync(Base.metadata.create_all)
         # SQLite create_all does not evolve an existing local database.
         if connection.dialect.name == "sqlite":
-            result = await connection.exec_driver_sql("PRAGMA table_info(agent_runs)")
-            columns = {row[1] for row in result.fetchall()}
-            for name, definition in (
+            await _ensure_sqlite_columns(connection, "agent_runs", (
                 ("input_tokens", "INTEGER NOT NULL DEFAULT 0"),
                 ("output_tokens", "INTEGER NOT NULL DEFAULT 0"),
                 ("usage_precise", "BOOLEAN NOT NULL DEFAULT 1"),
                 ("provider_request_ids_json", "TEXT NOT NULL DEFAULT '[]'"),
-            ):
-                if name not in columns:
-                    await connection.exec_driver_sql(f"ALTER TABLE agent_runs ADD COLUMN {name} {definition}")
+                ("served_provider", "VARCHAR(80)"),
+                ("served_model", "VARCHAR(200)"),
+                ("fallback_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("ttft_ms", "INTEGER"),
+                ("context_stats_json", "TEXT"),
+            ))
+            await _ensure_sqlite_columns(connection, "session_contexts", (
+                ("raw_tokens", "INTEGER NOT NULL DEFAULT 0"),
+                ("compressed_tokens", "INTEGER NOT NULL DEFAULT 0"),
+                ("saved_ratio", "REAL NOT NULL DEFAULT 0.0"),
+            ))
+
+
+async def _ensure_sqlite_columns(connection, table: str, definitions: tuple[tuple[str, str], ...]) -> None:
+    result = await connection.exec_driver_sql(f"PRAGMA table_info({table})")
+    columns = {row[1] for row in result.fetchall()}
+    for name, definition in definitions:
+        if name not in columns:
+            await connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
 
 
 async def get_db() -> AsyncIterator[AsyncSession]:

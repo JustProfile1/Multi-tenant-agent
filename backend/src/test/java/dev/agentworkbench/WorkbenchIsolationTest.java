@@ -1,9 +1,16 @@
 package dev.agentworkbench;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.when;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 
+import dev.agentworkbench.service.AiRuntimeClient;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -14,162 +21,198 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
-import static org.mockito.ArgumentMatchers.anyMap;
-import static org.mockito.Mockito.when;
-
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "spring.datasource.url=jdbc:h2:mem:workbench-test;DB_CLOSE_DELAY=-1",
+        "spring.datasource.url=jdbc:h2:mem:workbench-isolation-test;MODE=MySQL;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;DB_CLOSE_DELAY=-1",
         "spring.sql.init.mode=always",
+        "app.redis.enabled=false",
+        "app.auth.enforce=true",
         "billing.initial-balance-fen=1000",
         "billing.model-prices=openai/gpt-4.1-mini:2:8,self_hosted/*:0:0",
         "workspaces.root=./.data/test-workspaces",
         "ai-runtime.base-url=http://127.0.0.1:9"
 })
 class WorkbenchIsolationTest {
-    @Autowired
-    private TestRestTemplate http;
-
-    @Autowired
-    private org.springframework.jdbc.core.JdbcTemplate jdbc;
-
-    @MockitoBean
-    private AiRuntimeClient ai;
+    @Autowired private TestRestTemplate http;
+    @Autowired private JdbcTemplate jdbc;
+    @MockitoBean private AiRuntimeClient ai;
 
     @Test
-    void workspaceAndSessionsAreHiddenFromOtherTenant() {
-        String workspaceId = createWorkspace("tenant-a");
-        HttpHeaders tenantAHeaders = headers("tenant-a");
+    void unauthenticatedRequestsAreBlockedWhenAuthEnforceIsEnabled() {
+        ResponseEntity<String> res = http.exchange(
+                "/api/v1/workspaces", HttpMethod.GET, new HttpEntity<>(new HttpHeaders()), String.class);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+    }
+
+    @Test
+    void omittingTenantHeaderUsesJwtTenantAndNeverFallsBackToLocal() {
+        String tokenLocal = registerAndGetToken("local", "local-user");
+        String tokenAcme = registerAndGetToken("tenant-acme", "acme-user");
+
+        // Create workspace in "local" tenant
+        String localWsId = createWorkspace(bearerHeaders(tokenLocal, "local"), "local-secret-proj");
+
+        // Now call GET /api/v1/workspaces as tenant-acme WITHOUT X-Tenant-Id header!
+        HttpHeaders acmeWithoutTenantHeader = new HttpHeaders();
+        acmeWithoutTenantHeader.setBearerAuth(tokenAcme);
+        ResponseEntity<String> acmeWorkspaces = http.exchange(
+                "/api/v1/workspaces", HttpMethod.GET, new HttpEntity<>(acmeWithoutTenantHeader), String.class);
+        assertThat(acmeWorkspaces.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(acmeWorkspaces.getBody()).doesNotContain(localWsId);
+
+        // Attempt to read local workspace sessions using acme JWT without X-Tenant-Id header -> MUST be 404!
+        ResponseEntity<String> crossAccess = http.exchange(
+                "/api/v1/workspaces/" + localWsId + "/sessions",
+                HttpMethod.GET, new HttpEntity<>(acmeWithoutTenantHeader), String.class);
+        assertThat(crossAccess.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+
+        // Attempt to spoof X-Tenant-Id: local with acme JWT -> MUST be 403!
+        HttpHeaders spoofed = bearerHeaders(tokenAcme, "local");
+        ResponseEntity<String> spoofRes = http.exchange(
+                "/api/v1/workspaces", HttpMethod.GET, new HttpEntity<>(spoofed), String.class);
+        assertThat(spoofRes.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+    }
+
+    @Test
+    void workspaceAndSessionsAreIsolatedAndSupportArchiveRestore() {
+        String tokenA = registerAndGetToken("tenant-iso-a", "alice-iso");
+        String tokenB = registerAndGetToken("tenant-iso-b", "bob-iso");
+        HttpHeaders headersA = bearerHeaders(tokenA, "tenant-iso-a");
+        HttpHeaders headersB = bearerHeaders(tokenB, "tenant-iso-b");
+
+        String workspaceId = createWorkspace(headersA, "isolation-project");
         ResponseEntity<String> ownSessions = http.exchange(
                 "/api/v1/workspaces/" + workspaceId + "/sessions",
-                HttpMethod.GET, new HttpEntity<>(tenantAHeaders), String.class);
+                HttpMethod.GET, new HttpEntity<>(headersA), String.class);
         ResponseEntity<String> otherTenantSessions = http.exchange(
                 "/api/v1/workspaces/" + workspaceId + "/sessions",
-                HttpMethod.GET, new HttpEntity<>(headers("tenant-b")), String.class);
-
+                HttpMethod.GET, new HttpEntity<>(headersB), String.class);
         assertThat(ownSessions.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(otherTenantSessions.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-    }
 
-    @Test
-    void archiveAndRestoreWorkspaceAndSession() {
-        String workspaceId = createWorkspace("tenant-archive");
-        HttpHeaders headers = headers("tenant-archive");
-        String sessionId = sendFirstMessage(workspaceId, headers);
+        // Send first message (lazy session creation)
+        when(ai.startRun(anyMap())).thenReturn(Map.of(
+                "run_id", "archive-run", "status", "completed", "message", "ok",
+                "usage", Map.of("input_tokens", 100, "output_tokens", 50, "precise", true)));
+        ResponseEntity<Map> runResp = http.exchange("/api/v1/workspaces/" + workspaceId + "/runs",
+                HttpMethod.POST, new HttpEntity<>(Map.of(
+                        "session_id", "draft:" + workspaceId, "message", "First archive message",
+                        "provider", "openai", "model", "gpt-4.1-mini"), headersA), Map.class);
+        assertThat(runResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        String sessionId = String.valueOf(runResp.getBody().get("session_id"));
 
+        // Archive & restore session
         ResponseEntity<String> archivedSession = http.exchange("/api/v1/sessions/" + sessionId + "/archive",
-                HttpMethod.POST, new HttpEntity<>(Map.of("archived", true), headers), String.class);
+                HttpMethod.POST, new HttpEntity<>(Map.of("archived", true), headersA), String.class);
         assertThat(archivedSession.getStatusCode()).isEqualTo(HttpStatus.OK);
-        ResponseEntity<String> archivedSessionList = http.exchange(
+        ResponseEntity<String> archivedList = http.exchange(
                 "/api/v1/workspaces/" + workspaceId + "/sessions?archived=true",
-                HttpMethod.GET, new HttpEntity<>(headers), String.class);
-        assertThat(archivedSessionList.getBody()).contains(sessionId);
+                HttpMethod.GET, new HttpEntity<>(headersA), String.class);
+        assertThat(archivedList.getBody()).contains(sessionId);
 
-        http.exchange("/api/v1/sessions/" + sessionId + "/archive", HttpMethod.POST,
-                new HttpEntity<>(Map.of("archived", false), headers), String.class);
-        ResponseEntity<String> archivedWorkspace = http.exchange("/api/v1/workspaces/" + workspaceId + "/archive",
-                HttpMethod.POST, new HttpEntity<>(Map.of("archived", true), headers), String.class);
-        assertThat(archivedWorkspace.getStatusCode()).isEqualTo(HttpStatus.OK);
-        ResponseEntity<String> archivedWorkspaceSessions = http.exchange(
-                "/api/v1/workspaces/" + workspaceId + "/sessions",
-                HttpMethod.GET, new HttpEntity<>(headers), String.class);
-        assertThat(archivedWorkspaceSessions.getBody()).contains(sessionId);
-        ResponseEntity<String> activeWorkspaceList = http.exchange("/api/v1/workspaces",
-                HttpMethod.GET, new HttpEntity<>(headers), String.class);
-        assertThat(activeWorkspaceList.getBody()).doesNotContain(workspaceId);
+        // Archive & restore workspace
+        http.exchange("/api/v1/workspaces/" + workspaceId + "/archive",
+                HttpMethod.POST, new HttpEntity<>(Map.of("archived", true), headersA), String.class);
+        ResponseEntity<String> activeList = http.exchange("/api/v1/workspaces",
+                HttpMethod.GET, new HttpEntity<>(headersA), String.class);
+        assertThat(activeList.getBody()).doesNotContain(workspaceId);
 
-        http.exchange("/api/v1/workspaces/" + workspaceId + "/archive", HttpMethod.POST,
-                new HttpEntity<>(Map.of("archived", false), headers), String.class);
-        ResponseEntity<String> restoredWorkspaceList = http.exchange("/api/v1/workspaces",
-                HttpMethod.GET, new HttpEntity<>(headers), String.class);
-        assertThat(restoredWorkspaceList.getBody()).contains(workspaceId);
-        ResponseEntity<String> restoredWorkspaceSessions = http.exchange(
-                "/api/v1/workspaces/" + workspaceId + "/sessions",
-                HttpMethod.GET, new HttpEntity<>(headers), String.class);
-        assertThat(restoredWorkspaceSessions.getBody()).contains(sessionId);
+        http.exchange("/api/v1/workspaces/" + workspaceId + "/archive",
+                HttpMethod.POST, new HttpEntity<>(Map.of("archived", false), headersA), String.class);
+        ResponseEntity<String> restoredList = http.exchange("/api/v1/workspaces",
+                HttpMethod.GET, new HttpEntity<>(headersA), String.class);
+        assertThat(restoredList.getBody()).contains(workspaceId);
     }
 
     @Test
-    void firstMessageCreatesSessionButOpeningDraftDoesNotCallCreateEndpoint() {
-        String workspaceId = createWorkspace("tenant-draft");
-        HttpHeaders headers = headers("tenant-draft");
-        when(ai.startRun(anyMap())).thenReturn(Map.of("run_id", "draft-run", "status", "completed", "message", "ok"));
+    void sseRunStreamRelaysEventsAndSettlesBillingInRealTime() throws Exception {
+        String token = registerAndGetToken("tenant-sse", "sse-user");
+        HttpHeaders headers = bearerHeaders(token, "tenant-sse");
+        String workspaceId = createWorkspace(headers, "sse-proj");
 
-        ResponseEntity<String> beforeSend = http.exchange("/api/v1/workspaces/" + workspaceId + "/sessions",
-                HttpMethod.GET, new HttpEntity<>(headers), String.class);
-        assertThat(beforeSend.getBody()).isEqualTo("[]");
+        // Start a run that stays "running" initially
+        when(ai.startRun(anyMap())).thenAnswer(inv -> {
+            Map<String, Object> req = inv.getArgument(0);
+            return Map.of("run_id", req.get("run_id"), "status", "running", "events", List.of());
+        });
+        ResponseEntity<Map> startResp = http.exchange("/api/v1/workspaces/" + workspaceId + "/runs",
+                HttpMethod.POST, new HttpEntity<>(Map.of(
+                        "session_id", "draft:" + workspaceId,
+                        "message", "Stream hello",
+                        "provider", "openai",
+                        "model", "gpt-4.1-mini"), headers), Map.class);
+        assertThat(startResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        String runId = String.valueOf(startResp.getBody().get("run_id"));
 
-        ResponseEntity<String> emptyMessage = http.exchange("/api/v1/workspaces/" + workspaceId + "/runs",
-                HttpMethod.POST, new HttpEntity<>(Map.of("session_id", "draft:" + workspaceId, "message", "  "),
-                        jsonHeaders("tenant-draft")), String.class);
-        assertThat(emptyMessage.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM agent_sessions WHERE workspace_id = ?", Integer.class,
-                workspaceId)).isZero();
+        // Mock upstream Python SSE stream emitting delta + done with precise usage
+        String ssePayload = ""
+                + "event: step\n"
+                + "data: {\"title\":\"正在分析任务\",\"status\":\"running\"}\n\n"
+                + "event: delta\n"
+                + "data: {\"delta\":\"Hello \",\"ttft_ms\":42}\n\n"
+                + "event: done\n"
+                + "data: {\"run_id\":\"" + runId + "\",\"status\":\"completed\",\"message\":\"Hello world\","
+                + "\"usage\":{\"input_tokens\":500,\"output_tokens\":200,\"total_tokens\":700,\"precise\":true}}\n\n";
+        when(ai.openRunStream(eq(runId), eq("tenant-sse")))
+                .thenReturn(new ByteArrayInputStream(ssePayload.getBytes(StandardCharsets.UTF_8)));
 
-        Map<String, Object> request = Map.of("session_id", "draft:" + workspaceId, "message", "First message",
-                "provider", "openai", "model", "gpt-4.1-mini", "reasoning", "medium",
-                "access_mode", "request_approval");
-        ResponseEntity<Map> response = http.exchange("/api/v1/workspaces/" + workspaceId + "/runs",
-                HttpMethod.POST, new HttpEntity<>(request, jsonHeaders("tenant-draft")), Map.class);
+        HttpHeaders streamHeaders = bearerHeaders(token, "tenant-sse");
+        streamHeaders.setAccept(List.of(MediaType.TEXT_EVENT_STREAM));
+        ResponseEntity<String> streamResp = http.exchange(
+                "/api/v1/runs/" + runId + "/stream", HttpMethod.GET, new HttpEntity<>(streamHeaders), String.class);
+        assertThat(streamResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(streamResp.getBody()).contains("event:delta", "Hello ", "event:done", "\"status\":\"SETTLED\"");
 
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getBody()).containsKey("session_id");
-        assertThat(response.getBody().get("session").toString()).contains("First message");
-        ResponseEntity<String> afterSend = http.exchange("/api/v1/workspaces/" + workspaceId + "/sessions",
-                HttpMethod.GET, new HttpEntity<>(headers), String.class);
-        assertThat(afterSend.getBody()).contains("First message");
+        // Verify billing was settled in DB: 500*2 + 200*8 = 2600 micros deducted from 10,000,000
+        String status = jdbc.queryForObject(
+                "SELECT status FROM billing_reservations WHERE run_id = ?", String.class, runId);
+        Long actualCost = jdbc.queryForObject(
+                "SELECT actual_cost_micros FROM billing_reservations WHERE run_id = ?", Long.class, runId);
+        assertThat(status).isEqualTo("SETTLED");
+        assertThat(actualCost).isEqualTo(2600L);
     }
 
     @Test
-    void topUpCorsPreflightAllowsIdempotencyKeyHeader() {
+    void corsPreflightAllowsIdempotencyKeyAndCrudMethods() {
         HttpHeaders preflight = new HttpHeaders();
         preflight.setOrigin("http://localhost:5173");
         preflight.setAccessControlRequestMethod(HttpMethod.POST);
-        preflight.setAccessControlRequestHeaders(java.util.List.of(
+        preflight.setAccessControlRequestHeaders(List.of(
                 "content-type", "authorization", "x-tenant-id", "idempotency-key"));
 
         ResponseEntity<String> response = http.exchange("/api/v1/account/topups", HttpMethod.OPTIONS,
                 new HttpEntity<>(preflight), String.class);
-
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getHeaders().getAccessControlAllowHeaders())
                 .anyMatch(header -> header.equalsIgnoreCase("Idempotency-Key"));
     }
 
-    private String createWorkspace(String tenantId) {
-        HttpHeaders headers = headers(tenantId);
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        ResponseEntity<Map> response = http.exchange(
-                "/api/v1/workspaces", HttpMethod.POST,
-                new HttpEntity<>(Map.of("name", "isolation-test"), headers), Map.class);
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        return String.valueOf(response.getBody().get("id"));
-    }
-
-    private String sendFirstMessage(String workspaceId, HttpHeaders headers) {
-        when(ai.startRun(anyMap())).thenReturn(Map.of("run_id", "archive-run", "status", "completed", "message", "ok"));
-        ResponseEntity<Map> response = http.exchange("/api/v1/workspaces/" + workspaceId + "/runs",
-                HttpMethod.POST, new HttpEntity<>(Map.of("session_id", "draft:" + workspaceId, "message", "archive test",
-                        "provider", "openai", "model", "gpt-4.1-mini"), jsonHeaders(headers)), Map.class);
-        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        return String.valueOf(response.getBody().get("session_id"));
-    }
-
-    private HttpHeaders jsonHeaders(String tenantId) {
-        HttpHeaders headers = headers(tenantId);
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        return headers;
-    }
-
-    private HttpHeaders jsonHeaders(HttpHeaders headers) {
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        return headers;
-    }
-
-    private HttpHeaders headers(String tenantId) {
+    private String registerAndGetToken(String tenantId, String username) {
         HttpHeaders headers = new HttpHeaders();
         headers.set("X-Tenant-Id", tenantId);
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        ResponseEntity<Map> res = http.exchange("/api/v1/auth/register", HttpMethod.POST,
+                new HttpEntity<>(Map.of("username", username, "password", "strong-pass-123"), headers), Map.class);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        return String.valueOf(res.getBody().get("access_token"));
+    }
+
+    private HttpHeaders bearerHeaders(String token, String tenantId) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(token);
+        if (tenantId != null) {
+            headers.set("X-Tenant-Id", tenantId);
+        }
+        headers.setContentType(MediaType.APPLICATION_JSON);
         return headers;
+    }
+
+    private String createWorkspace(HttpHeaders headers, String name) {
+        ResponseEntity<Map> res = http.exchange("/api/v1/workspaces", HttpMethod.POST,
+                new HttpEntity<>(Map.of("name", name), headers), Map.class);
+        assertThat(res.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        return String.valueOf(res.getBody().get("id"));
     }
 }

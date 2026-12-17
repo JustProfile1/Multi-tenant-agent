@@ -1,4 +1,4 @@
-package dev.agentworkbench;
+package dev.agentworkbench.security;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -18,8 +18,9 @@ public class JwtService {
     private final SecretKey key;
     private final long expirationSeconds;
 
-    public JwtService(@Value("${auth.jwt-secret}") String secret,
-                      @Value("${auth.jwt-expiration-seconds:86400}") long expirationSeconds) {
+    public JwtService(
+            @Value("${auth.jwt-secret}") String secret,
+            @Value("${auth.jwt-expiration-seconds:86400}") long expirationSeconds) {
         if (secret == null || secret.getBytes(StandardCharsets.UTF_8).length < 32) {
             throw new IllegalArgumentException("JWT_SECRET must be at least 32 bytes");
         }
@@ -40,5 +41,9 @@ public class JwtService {
 
     public Claims parse(String token) {
         return Jwts.parser().verifyWith(key).build().parseSignedClaims(token).getPayload();
+    }
+
+    public long getExpirationSeconds() {
+        return expirationSeconds;
     }
 }

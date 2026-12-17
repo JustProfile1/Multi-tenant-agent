@@ -6,6 +6,10 @@ __pycache__/
 .data/
 node_modules/
 frontend/dist/
+*.tsbuildinfo
 backend/target/
 *.log
 .idea/
+.vscode/
+.DS_Store
+Thumbs.db

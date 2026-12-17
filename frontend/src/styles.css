@@ -338,6 +338,53 @@ button:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2p
 .auth-form small { color: #9aa49d; font-size: 9px; line-height: 1.5; }
 .auth-form code { padding: 1px 4px; border-radius: 3px; background: #eff4f0; color: #567661; font: 9px ui-monospace, monospace; }
 
+/* Upgraded Enterprise Workbench Components */
+.chat-container { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; }
+.new-workspace-box { display: flex; gap: 6px; padding: 6px 4px 2px; }
+.new-workspace-box input { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid #d5e2d9; border-radius: 6px; font-size: 11px; outline: none; background: #fff; }
+.new-workspace-box button { padding: 6px 10px; border: 0; border-radius: 6px; background: #356e5b; color: #fff; font-size: 11px; cursor: pointer; }
+.parallel-badge { display: flex; align-items: center; gap: 6px; margin: 8px 4px 0; padding: 6px 9px; border: 1px solid #d2e4d8; border-radius: 7px; background: #eef7f1; color: #356e5b; font-size: 10px; font-weight: 600; }
+.session-running-icon { color: #356e5b !important; }
+.session-waiting-icon { color: #b38d49 !important; }
+.archived-sublist { margin-top: 4px; padding-top: 4px; border-top: 1px dashed #e5e6e2; }
+
+.meta-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 99px; background: #edf3ef; color: #466956; font-size: 9px; font-weight: 600; }
+.ttft-pill { background: #e9f4fb; color: #2d658a; }
+.fallback-pill { background: #fff4df; color: #9c6b1f; border: 1px solid #f0d7a3; }
+.compress-pill { background: #eef2fc; color: #455b99; }
+
+.stream-cursor { display: inline-block; width: 7px; height: 14px; margin-left: 3px; vertical-align: -2px; background: #47765d; animation: cursor-blink 0.9s steps(1) infinite; }
+@keyframes cursor-blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+
+.inspector-controls { display: flex; align-items: center; gap: 2px; }
+.preview-pane { display: flex; flex-direction: column; }
+.sandbox-badge { margin-left: auto; padding: 2px 6px; border-radius: 4px; background: #eaf3ef; color: #356e5b; font-size: 9px; font-weight: 600; }
+
+.usage-dialog-wide { width: min(780px, 100%); }
+.usage-summary-4 { grid-template-columns: repeat(4, 1fr); }
+.usage-tabs { display: flex; gap: 6px; padding: 10px 24px 0; border-bottom: 1px solid #eef1ed; }
+.usage-tabs button { display: inline-flex; align-items: center; gap: 5px; padding: 8px 12px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: #7e8a82; font-size: 11px; cursor: pointer; }
+.usage-tabs button.active { border-bottom-color: #356e5b; color: #2f5b47; font-weight: 600; }
+.usage-day-cost { color: #758f7e; font-size: 8px; }
+.usage-table-wrap { max-height: 290px; overflow: auto; border: 1px solid #edf1ed; border-radius: 8px; }
+.usage-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.usage-table th, .usage-table td { padding: 8px 10px; border-bottom: 1px solid #f0f3f0; text-align: left; }
+.usage-table th { position: sticky; top: 0; background: #f7faf8; color: #6c7a71; font-size: 10px; font-weight: 600; }
+.usage-table code { font: 10px ui-monospace, monospace; color: #3d5d4b; }
+.status-chip { display: inline-block; padding: 2px 6px; border-radius: 99px; font-size: 9px; font-weight: 600; background: #edf5f0; color: #356e5b; }
+.status-chip.failed, .status-chip.released { background: #f4f5f4; color: #7c827d; }
+.status-chip.reconciling { background: #fff5e0; color: #9c7224; }
+
+.skill-disabled { opacity: 0.65; }
+.approval-tag { display: inline-flex; align-items: center; gap: 3px; background: #fff3dd !important; color: #9a6c1d !important; }
+.skill-card-actions { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.skill-install-inline, .skill-action-btn { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border: 1px solid #dce6df; border-radius: 5px; background: #f8fbf9; color: #4f6f5d; font-size: 10px; cursor: pointer; }
+.skill-action-btn.active { border-color: #b7d6c2; background: #eaf5ee; color: #2f6249; font-weight: 600; }
+.skill-action-btn.danger:hover { border-color: #e8c4bc; background: #fff5f3; color: #a94734; }
+.schema-textarea { min-height: 92px !important; font: 10px/1.5 ui-monospace, monospace !important; }
+.checkbox-row { flex-direction: row !important; align-items: center !important; gap: 8px !important; cursor: pointer; }
+.checkbox-row input { width: auto !important; }
+
 @media (max-width: 1100px) {
   .sidebar { flex-basis: 215px; }
   .inspector { flex-basis: 275px; }

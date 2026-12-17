@@ -1,16 +1,23 @@
-package dev.agentworkbench;
+package dev.agentworkbench.service;
 
-import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 
+import dev.agentworkbench.repository.SqlRowUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-/** Settles terminal runs even when the browser tab that started them is closed. */
+/**
+ * Reconciles pending billing reservations (RESERVED -> SETTLED | RELEASED | RECONCILING)
+ * even if the browser tab closed or SSE stream disconnected mid-run.
+ */
 @Component
 public class BillingReconciliationScheduler {
+    private static final Logger log = LoggerFactory.getLogger(BillingReconciliationScheduler.class);
+
     private final BillingService billing;
     private final AiRuntimeClient ai;
 
@@ -22,9 +29,10 @@ public class BillingReconciliationScheduler {
     @Scheduled(fixedDelayString = "${billing.reconcile-interval-ms:30000}")
     public void reconcilePendingRuns() {
         for (Map<String, Object> reservation : billing.pendingReservations()) {
-            String tenantId = value(reservation, "tenant_id");
-            String userId = value(reservation, "user_id");
-            String runId = value(reservation, "run_id");
+            String tenantId = SqlRowUtils.getString(reservation, "tenant_id");
+            String userId = SqlRowUtils.getString(reservation, "user_id");
+            String runId = SqlRowUtils.getString(reservation, "run_id");
+            Instant createdAt = SqlRowUtils.getInstant(reservation, "created_at");
             try {
                 Map<String, Object> result = ai.getRun(runId, tenantId);
                 String status = String.valueOf(result.get("status"));
@@ -34,25 +42,19 @@ public class BillingReconciliationScheduler {
                     Map<String, Object> safeUsage = new HashMap<>();
                     usage.forEach((key, item) -> safeUsage.put(String.valueOf(key), item));
                     billing.settle(tenantId, userId, runId, safeUsage);
-                } else if ("completed".equals(status) || isOlderThanFiveMinutes(reservation.get("CREATED_AT"))) {
+                } else if ("completed".equals(status) || isOlderThanFiveMinutes(createdAt)) {
                     billing.markReconciling(tenantId, userId, runId);
                 }
-            } catch (RuntimeException ignored) {
-                if (isOlderThanFiveMinutes(reservation.get("CREATED_AT"))) {
+            } catch (RuntimeException error) {
+                log.debug("Reconciliation check deferred for run {}: {}", runId, error.getMessage());
+                if (isOlderThanFiveMinutes(createdAt)) {
                     billing.markReconciling(tenantId, userId, runId);
                 }
             }
         }
     }
 
-    private String value(Map<String, Object> row, String key) {
-        Object value = row.get(key);
-        if (value == null) value = row.get(key.toUpperCase());
-        return String.valueOf(value);
-    }
-
-    private boolean isOlderThanFiveMinutes(Object created) {
-        Instant instant = created instanceof Timestamp timestamp ? timestamp.toInstant() : null;
-        return instant != null && instant.isBefore(Instant.now().minusSeconds(300));
+    private boolean isOlderThanFiveMinutes(Instant createdAt) {
+        return createdAt != null && createdAt.isBefore(Instant.now().minusSeconds(300));
     }
 }

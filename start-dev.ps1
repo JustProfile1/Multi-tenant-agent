@@ -12,7 +12,7 @@ function Test-Port([int]$Port) {
 
 $occupied = (Test-Port 8000) -or (Test-Port 8080) -or (Test-Port 5173)
 if ($occupied) {
-    Write-Host 'Port 8000, 8080, or 5173 is already in use. Stop the one-click services with stop-dev.ps1, or stop manually started services with Ctrl+C.' -ForegroundColor Yellow
+    Write-Host 'Port 8000, 8080, or 5173 is already in use. Stop existing services with stop-dev.ps1 first.' -ForegroundColor Yellow
     exit 1
 }
 
@@ -24,9 +24,9 @@ if (-not (Test-Path (Join-Path $root '.env'))) {
     Write-Host 'Created .env from .env.example. Add the API keys you need.' -ForegroundColor Yellow
 }
 if (-not (Test-Path $python)) {
-    if (Get-Command py -ErrorAction SilentlyContinue) { & py -3.12 -m venv (Join-Path $root '.venv') }
-    elseif (Get-Command python -ErrorAction SilentlyContinue) { & python -m venv (Join-Path $root '.venv') }
-    else { throw 'Python was not found. Install Python 3.12 and try again.' }
+    if (Get-Command python -ErrorAction SilentlyContinue) { & python -m venv (Join-Path $root '.venv') }
+    elseif (Get-Command py -ErrorAction SilentlyContinue) { & py -3 -m venv (Join-Path $root '.venv') }
+    else { throw 'Python 3.12+ was not found. Install Python and try again.' }
 }
 if (-not (Test-Path $python)) { throw 'Could not create the Python virtual environment.' }
 & $python -c 'import fastapi, uvicorn'
@@ -46,7 +46,6 @@ $javaCandidates = @()
 if ($env:JAVA_HOME) { $javaCandidates += $env:JAVA_HOME }
 $javaRoots = @(
     (Join-Path $root '.tools'),
-    (Join-Path $env:USERPROFILE 'OneDrive\Desktop\githubAgent\.tools'),
     (Join-Path $env:USERPROFILE '.jdks'),
     'C:\Program Files\Java',
     'C:\Program Files\Eclipse Adoptium',
@@ -62,9 +61,6 @@ foreach ($candidate in ($javaCandidates | Select-Object -Unique)) {
     $java = Join-Path $candidate 'bin\java.exe'
     $javac = Join-Path $candidate 'bin\javac.exe'
     if ((Test-Path $java) -and (Test-Path $javac)) {
-        # java -version writes to stderr. Windows PowerShell 5.1 turns native
-        # stderr into an ErrorRecord, which becomes terminating under Stop.
-        # Capture it through .NET so normal version output is not treated as a failure.
         $versionProcess = New-Object System.Diagnostics.Process
         $versionProcess.StartInfo = New-Object System.Diagnostics.ProcessStartInfo
         $versionProcess.StartInfo.FileName = $java

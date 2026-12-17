@@ -11,6 +11,8 @@ class Settings(BaseSettings):
 
     internal_api_key: str = "dev-only-change-me"
     database_url: str = "sqlite+aiosqlite:///./.data/ai-runtime.db"
+    redis_url: str | None = None
+    redis_session_ttl_seconds: int = 1800
     qdrant_url: str | None = None
     qdrant_path: str = "./.data/qdrant"
     embedding_model: str = "openai/text-embedding-3-small"
@@ -20,7 +22,7 @@ class Settings(BaseSettings):
     agent_max_steps: int = 12
     workspaces_root: str = "./.data/workspaces"
 
-    # Model picker catalog is driven from .env, not compiled into the UI.
+    # Multi-model catalog & automatic fallback degradation routing
     model_providers: str = "openai,anthropic,google,deepseek,qwen,groq,self_hosted"
     openai_models: str = "gpt-4.1-mini,gpt-4.1,o4-mini"
     anthropic_models: str = "claude-sonnet-4-5,claude-3-7-sonnet-20250219"
@@ -36,6 +38,13 @@ class Settings(BaseSettings):
     qwen_label: str = "通义千问"
     groq_label: str = "Groq"
     self_hosted_label: str = "自部署 Llama"
+
+    # Optional explicit fallback rules:
+    # Format: "openai:deepseek/deepseek-chat,qwen/qwen-plus;openai/gpt-4.1:anthropic/claude-sonnet-4-5"
+    model_fallback_chains: str = ""
+    default_fallback_order: str = "openai,deepseek,qwen,anthropic,google,groq,self_hosted"
+    max_provider_retries: int = 3
+    retry_base_delay_seconds: float = 0.5
 
     openai_api_key: str | None = None
     anthropic_api_key: str | None = None

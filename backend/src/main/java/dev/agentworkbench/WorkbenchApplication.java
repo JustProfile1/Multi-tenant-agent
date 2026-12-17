@@ -43,14 +43,20 @@ public class WorkbenchApplication {
             }
             String workspaceSetting = System.getProperty("WORKSPACES_ROOT", "./.data/workspaces");
             Path workspacePath = Path.of(workspaceSetting);
-            if (!workspacePath.isAbsolute()) workspacePath = projectRoot.resolve(workspacePath);
+            if (!workspacePath.isAbsolute()) {
+                workspacePath = projectRoot.resolve(workspacePath);
+            }
             Files.createDirectories(workspacePath.normalize());
             System.setProperty("workspaces.root", workspacePath.normalize().toString());
 
             if (System.getenv("SPRING_DATASOURCE_URL") == null && System.getProperty("spring.datasource.url") == null) {
                 String databasePath = dataDirectory.resolve("workbench").toAbsolutePath().normalize()
                         .toString().replace('\\', '/');
-                System.setProperty("spring.datasource.url", "jdbc:h2:file:" + databasePath + ";DB_CLOSE_ON_EXIT=FALSE");
+                System.setProperty(
+                        "spring.datasource.url",
+                        "jdbc:h2:file:" + databasePath
+                                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;DB_CLOSE_ON_EXIT=FALSE"
+                );
             }
         } catch (IOException error) {
             throw new IllegalStateException("Could not initialize local workbench storage", error);
